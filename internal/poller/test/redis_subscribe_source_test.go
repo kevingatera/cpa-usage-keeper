@@ -117,6 +117,50 @@ func TestRedisSubscriptionReceiveHonorsContextDeadline(t *testing.T) {
 	}
 }
 
+func TestRedisSubscriptionReceiveKeepsMessageSplitByDeadline(t *testing.T) {
+	first := redisMessageForPollerTest(`{"request_id":"first"}`)
+	for name, split := range map[string]int{
+		"inside the header":  2,
+		"between the items":  len("*3\r\n$7\r\nmessage\r\n"),
+		"inside the payload": len(first) - 8,
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan struct{})
+			defer close(done)
+			server := newRESPServer(t, func(t *testing.T, conn net.Conn) {
+				reader := bufio.NewReader(conn)
+				readRESPCommandForPollerTest(t, reader)
+				fmt.Fprint(conn, "+OK\r\n")
+				readRESPCommandForPollerTest(t, reader)
+				fmt.Fprint(conn, redisSubscribeAckForPollerTest())
+				fmt.Fprint(conn, first[:split])
+				time.Sleep(150 * time.Millisecond)
+				fmt.Fprint(conn, first[split:])
+				fmt.Fprint(conn, redisMessageForPollerTest(`{"request_id":"second"}`))
+				<-done
+			})
+			source := poller.NewRedisSubscribeSource(poller.RedisSubscribeOptions{RedisAddr: server.addr, ManagementKey: "secret", Timeout: time.Second})
+			sub, err := source.Subscribe(context.Background())
+			if err != nil {
+				t.Fatalf("Subscribe returned error: %v", err)
+			}
+			defer sub.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			for _, step := range []struct {
+				ctx  context.Context
+				want string
+			}{{ctx, `{"request_id":"first"}`}, {context.Background(), `{"request_id":"second"}`}} {
+				message, err := sub.Receive(step.ctx)
+				if err != nil || message != step.want {
+					t.Fatalf("expected %s, got %q, %v", step.want, message, err)
+				}
+			}
+		})
+	}
+}
+
 type respTestServer struct {
 	addr string
 }

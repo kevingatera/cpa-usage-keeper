@@ -31,6 +31,9 @@ const redisIngestMaxRESPTotalBulkSize = redisIngestMaxRESPBulkSize + 4096
 // Redis 订阅事件不需要深层嵌套；限制深度避免异常响应耗尽栈。
 const redisIngestMaxRESPDepth = 4
 
+// Once a message has started to arrive, the rest of it gets this long.
+const redisIngestMessageReadTimeout = 30 * time.Second
+
 type RedisSubscribeOptions struct {
 	BaseURL       string
 	RedisAddr     string
@@ -199,11 +202,22 @@ func (s *redisUsageSubscription) Receive(ctx context.Context) (string, error) {
 				// 正常读到消息后退出 goroutine，避免泄漏。
 			}
 		}()
-		// 从 Redis 连接读取一个完整 RESP value。
-		value, err := readRedisIngestRESPValue(s.reader)
+		// A deadline that fires mid-message discards the bytes already read and leaves the
+		// stream out of step, so ctx's deadline only covers waiting for the first byte.
+		var value redisIngestRESPValue
+		_, err := s.reader.Peek(1)
+		started := err == nil
+		if started {
+			_ = s.conn.SetReadDeadline(time.Now().Add(redisIngestMessageReadTimeout))
+			value, err = readRedisIngestRESPValue(s.reader)
+		}
 		// 本次 read 已结束，通知取消监听 goroutine 退出。
 		close(cancelWatchDone)
 		if err != nil {
+			if started && !errors.Is(ctx.Err(), context.Canceled) {
+				// Half a message is gone: the connection is unusable, so never report a normal deadline.
+				return "", fmt.Errorf("read redis subscription message: %v", err)
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				// 如果错误由 context 取消触发，优先返回 context 错误给 runner。
 				return "", ctxErr
