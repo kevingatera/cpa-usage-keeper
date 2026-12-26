@@ -1,4 +1,4 @@
-name: Publish dev Docker image
+name: Dev · Publish Docker image
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   docker-dev:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Validate branch ref
         if: ${{ !startsWith(github.ref, 'refs/heads/') || github.ref_name == 'main' }}
