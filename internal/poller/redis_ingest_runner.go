@@ -382,7 +382,8 @@ func (r *RedisIngestRunner) receiveSubscribeBatches(ctx context.Context, sub Usa
 			// 已有首条消息时，任何窗口结束/断开前都先把已有 batch 落库。
 			if len(batch) > 0 {
 				// 订阅消息仍按 raw usage JSON 原样写入 inbox，后续解码路径不变。
-				inserted, writeErr := r.writer.Insert(ctx, RedisIngestSourceSubscribe, batch, timeutil.NormalizeStorageTime(r.now()))
+				// Shutdown ends the window too; these messages are already gone from CPA.
+				inserted, writeErr := r.writer.Insert(context.WithoutCancel(ctx), RedisIngestSourceSubscribe, batch, timeutil.NormalizeStorageTime(r.now()))
 				if writeErr != nil {
 					// 写入失败说明本地 durable sink 不可用，不能继续消费更多远端消息。
 					return fmt.Errorf("%w: %v", errRedisIngestInboxWrite, writeErr)
@@ -403,7 +404,7 @@ func (r *RedisIngestRunner) receiveSubscribeBatches(ctx context.Context, sub Usa
 		batch = append(batch, message)
 	}
 	// 达到 batch size 后立即写入，不再等待 1s 窗口结束。
-	inserted, err := r.writer.Insert(ctx, RedisIngestSourceSubscribe, batch, timeutil.NormalizeStorageTime(r.now()))
+	inserted, err := r.writer.Insert(context.WithoutCancel(ctx), RedisIngestSourceSubscribe, batch, timeutil.NormalizeStorageTime(r.now()))
 	if err != nil {
 		// 写入失败说明本地 durable sink 不可用，不能继续消费更多远端消息。
 		return fmt.Errorf("%w: %v", errRedisIngestInboxWrite, err)
@@ -752,7 +753,8 @@ func (r *RedisIngestRunner) serialPullAndWrite(ctx context.Context, sourceName s
 		return 0, nil
 	}
 	// 所有来源的 raw usage message 都写入 redis_usage_inboxes，保持后续 decode/process 不变。
-	inserted, err := r.writer.Insert(ctx, writeSourceName, messages, timeutil.NormalizeStorageTime(r.now()))
+	// Messages reaching Insert are already gone from CPA, so shutdown must not cancel the write.
+	inserted, err := r.writer.Insert(context.WithoutCancel(ctx), writeSourceName, messages, timeutil.NormalizeStorageTime(r.now()))
 	if err != nil {
 		// 落库失败必须返回给上层，不能吞掉导致消息丢失不可见。
 		return 0, fmt.Errorf("%w: %v", errRedisIngestInboxWrite, err)
